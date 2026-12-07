@@ -1,0 +1,48 @@
+name: Capture Bar Beach cam
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # every 5 minutes (GitHub sometimes runs these a few minutes late)
+  workflow_dispatch:         # lets you run it by hand from the Actions tab
+
+permissions:
+  contents: write
+
+concurrency:
+  group: capture
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load saved frames
+        run: |
+          mkdir site
+          if git fetch --depth=1 origin frames; then
+            git archive FETCH_HEAD | tar -x -C site
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install -q pillow
+
+      - id: cap
+        run: python capture.py
+
+      - name: Save frames
+        if: steps.cap.outputs.changed == 'true'
+        run: |
+          cd site
+          git init -q -b frames
+          git config user.name "cam-bot"
+          git config user.email "cam-bot@users.noreply.github.com"
+          git add -A
+          git commit -qm "Frame $(date -u +%FT%TZ)"
+          # Force-push a single fresh commit so the repo only ever holds the last 5 days of photos.
+          git push -fq "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" frames

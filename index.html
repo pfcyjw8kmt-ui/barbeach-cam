@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1620">
+<title>Bar Beach cam timeline</title>
+<style>
+  :root{--bg:#0b1620;--panel:#14263a;--ink:#e8f1f7;--mute:#8aa3b5;--accent:#4fc3d9}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+  .wrap{max-width:900px;margin:0 auto;padding-bottom:env(safe-area-inset-bottom)}
+  header{padding:14px 16px 4px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  h1{font-size:18px;margin:0;letter-spacing:.2px}
+  .badge{font-size:11px;color:#0b1620;background:#f2c94c;padding:2px 8px;border-radius:99px;font-weight:700;display:none}
+  .days{display:flex;gap:8px;padding:8px 16px 12px;overflow-x:auto;scrollbar-width:none}
+  .days::-webkit-scrollbar{display:none}
+  .chip{flex:none;padding:8px 14px;border-radius:99px;border:1px solid #24405a;background:transparent;color:var(--ink);font-size:14px}
+  .chip.on{background:var(--accent);border-color:var(--accent);color:#06202a;font-weight:700}
+  .stage{position:relative;background:#000;aspect-ratio:16/9;touch-action:none;user-select:none;overflow:hidden}
+  .stage.zoomed{cursor:grab}
+  .stage img{width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;transform-origin:50% 50%;will-change:transform}
+  .zoom{position:absolute;right:10px;bottom:10px;display:flex;gap:6px;align-items:center}
+  .zoom button{width:40px;height:40px;border-radius:10px;border:0;background:rgba(0,0,0,.6);color:#fff;font-size:20px;line-height:1}
+  .zoom span{background:rgba(0,0,0,.6);color:#cfe0ea;font-size:12px;padding:3px 7px;border-radius:8px;min-width:38px;text-align:center}
+  .stamp{position:absolute;left:10px;top:10px;background:rgba(0,0,0,.6);padding:4px 10px;border-radius:8px;font-weight:700;font-size:20px}
+  .count{position:absolute;right:10px;top:12px;background:rgba(0,0,0,.6);padding:3px 8px;border-radius:8px;font-size:12px;color:#cfe0ea}
+  .controls{padding:14px 16px 6px}
+  input[type=range]{width:100%;accent-color:var(--accent);height:40px;margin:0}
+  .ticks{display:flex;justify-content:space-between;color:var(--mute);font-size:12px;margin-top:-4px}
+  .row{display:flex;gap:10px;margin-top:12px}
+  .row button{flex:1;padding:13px 0;border-radius:12px;border:0;background:var(--panel);color:var(--ink);font-size:17px}
+  .row button.play{background:var(--accent);color:#06202a;font-weight:700}
+  .quick{display:flex;gap:8px;flex-wrap:wrap;padding:6px 16px 0}
+  .quick span{color:var(--mute);font-size:13px;align-self:center;margin-right:2px}
+  .quick button{padding:7px 12px;border-radius:10px;border:1px solid #24405a;background:transparent;color:var(--ink);font-size:14px}
+  .msg{padding:24px 16px;color:var(--mute);text-align:center}
+  .hint{color:var(--mute);font-size:12px;text-align:center;padding:14px 16px 20px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>🌊 Bar Beach cam</h1><span class="badge" id="badge">DEMO</span></header>
+  <div class="days" id="days"></div>
+  <div class="stage" id="stage">
+    <img id="frame" alt="Bar Beach webcam frame">
+    <div class="stamp" id="stamp">–</div>
+    <div class="count" id="count"></div>
+    <div class="zoom">
+      <span id="zlvl">1×</span>
+      <button id="zout" aria-label="Zoom out">−</button>
+      <button id="zin" aria-label="Zoom in">+</button>
+      <button id="zreset" aria-label="Reset zoom">⤢</button>
+    </div>
+  </div>
+  <div class="controls">
+    <input type="range" id="slider" min="0" max="0" value="0" aria-label="Time">
+    <div class="ticks"><span id="first">–</span><span id="last">–</span></div>
+    <div class="row">
+      <button id="prev" aria-label="Previous">◀</button>
+      <button id="play" class="play">▶ Play</button>
+      <button id="next" aria-label="Next">▶</button>
+    </div>
+  </div>
+  <div class="quick" id="quick"><span>Jump to</span></div>
+  <div class="msg" id="msg" hidden></div>
+  <div class="hint">Swipe the photo or drag the slider to scroll through time. Pinch, double-tap or use + to zoom; drag to move around. Zoom stays put as you scroll, so you can watch one spot. New photos every ~5 min.</div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+
+  // Where the saved photos live: the "frames" branch of this GitHub repo.
+  let base = params.get("src");
+  if (!base && location.hostname.endsWith("github.io")) {
+    const owner = location.hostname.split(".")[0];
+    const repo = location.pathname.split("/").filter(Boolean)[0];
+    if (repo) base = `https://raw.githubusercontent.com/${owner}/${repo}/frames/`;
+  }
+  const DEMO = params.has("demo") || !base;
+  if (DEMO) $("badge").style.display = "inline-block";
+
+  let days = {}, dayKeys = [], day = null, idx = 0, timer = null;
+
+  const pad = n => String(n).padStart(2, "0");
+  const localDate = (offset = 0) => {
+    const d = new Date(Date.now() - offset * 864e5);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+  const fmtTime = t => {
+    let h = +t.slice(0, 2); const m = t.slice(2);
+    const ap = h < 12 ? "am" : "pm"; h = h % 12 || 12;
+    return `${h}:${m} ${ap}`;
+  };
+  const fmtDay = d => {
+    if (d === localDate(0)) return "Today";
+    if (d === localDate(1)) return "Yesterday";
+    return new Date(d + "T12:00").toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
+  };
+
+  // ---------- demo frames (placeholder ocean scenes) ----------
+  const demoCache = new Map();
+  function demoDays() {
+    const out = {};
+    [0, 1, 2, 3, 4].forEach(o => {
+      const list = [];
+      for (let m = 4 * 60 + 30; m <= 11 * 60; m += 5) list.push(pad(Math.floor(m / 60)) + pad(m % 60));
+      out[localDate(o)] = list;
+    });
+    return out;
+  }
+  function rng(seed) { return () => (seed = (seed * 16807) % 2147483647) / 2147483647; }
+  function mix(a, b, t) { return a.map((v, i) => Math.round(v + (b[i] - v) * t)); }
+  function demoFrame(d, t) {
+    const key = d + t;
+    if (demoCache.has(key)) return demoCache.get(key);
+    const W = 960, H = 540, c = document.createElement("canvas");
+    c.width = W; c.height = H; const g = c.getContext("2d");
+    const mins = +t.slice(0, 2) * 60 + +t.slice(2);
+    const light = Math.min(1, Math.max(0, (mins - 285) / 95));
+    const dayNum = +d.replace(/-/g, "");
+    const sky = g.createLinearGradient(0, 0, 0, H * .45);
+    sky.addColorStop(0, `rgb(${mix([10,18,40],[120,175,225],light)})`);
+    sky.addColorStop(1, `rgb(${mix([30,30,60],[235,205,160],light * (1 - Math.max(0,(mins-420)/120)))})`);
+    g.fillStyle = sky; g.fillRect(0, 0, W, H * .45);
+    g.fillStyle = `rgb(${mix([8,20,35],[30,90,130],light)})`; g.fillRect(0, H * .45, W, H * .3);
+    g.fillStyle = `rgb(${mix([25,22,20],[210,190,150],light)})`; g.fillRect(0, H * .75, W, H * .25);
+    // headland
+    g.fillStyle = `rgb(${mix([5,8,10],[40,60,45],light)})`;
+    g.beginPath(); g.moveTo(0, H * .45); g.quadraticCurveTo(W * .12, H * .3, W * .26, H * .45); g.fill();
+    // waves – swell size drifts through the morning so scrubbing shows change
+    const swell = .5 + .5 * Math.sin(mins / 70 + dayNum % 7);
+    const r = rng(dayNum * 1000 + mins);
+    g.strokeStyle = `rgba(255,255,255,${.25 + .6 * light})`;
+    for (let i = 0; i < 4 + Math.round(swell * 6); i++) {
+      const y = H * (.5 + r() * .24), x = r() * W, w = 60 + r() * 220 * (0.5 + swell);
+      g.lineWidth = 2 + swell * 5 * (y / H);
+      g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + w / 2, y - 6 - swell * 10, x + w, y); g.stroke();
+    }
+    g.fillStyle = `rgba(255,255,255,${.12 + .5 * light})`;
+    g.fillRect(0, H * .73, W, 4 + swell * 6);
+    g.fillStyle = "rgba(255,255,255,.35)"; g.font = "bold 28px system-ui";
+    g.fillText("DEMO FRAME – real photos once set up", 24, H - 24);
+    const url = c.toDataURL("image/jpeg", .8);
+    demoCache.set(key, url); return url;
+  }
+  // ------------------------------------------------------------
+
+  const src = (d, t) => DEMO ? demoFrame(d, t) : `${base}frames/${d}/${t}.jpg`;
+
+  function renderDays() {
+    const box = $("days"); box.innerHTML = "";
+    dayKeys.forEach(d => {
+      const b = document.createElement("button");
+      b.className = "chip" + (d === day ? " on" : "");
+      b.textContent = fmtDay(d);
+      b.onclick = () => selectDay(d, "latest");
+      box.appendChild(b);
+    });
+  }
+
+  function renderQuick() {
+    const box = $("quick");
+    box.querySelectorAll("button").forEach(b => b.remove());
+    const list = days[day] || [];
+    const hours = [5, 6, 7, 8, 9].filter(h => list.some(t => +t.slice(0, 2) === h));
+    hours.forEach(h => {
+      const b = document.createElement("button");
+      b.textContent = (h % 12 || 12) + (h < 12 ? "am" : "pm");
+      b.onclick = () => { stop(); const i = list.findIndex(t => +t.slice(0, 2) >= h); show(i < 0 ? list.length - 1 : i); };
+      box.appendChild(b);
+    });
+    const l = document.createElement("button"); l.textContent = "Latest";
+    l.onclick = () => { stop(); show(list.length - 1); };
+    box.appendChild(l);
+  }
+
+  function selectDay(d, where) {
+    stop(); day = d;
+    const list = days[d] || [];
+    $("slider").max = Math.max(0, list.length - 1);
+    $("first").textContent = list.length ? fmtTime(list[0]) : "–";
+    $("last").textContent = list.length ? fmtTime(list[list.length - 1]) : "–";
+    renderDays(); renderQuick();
+    show(where === "latest" ? list.length - 1 : 0);
+  }
+
+  function show(i) {
+    const list = days[day] || [];
+    if (!list.length) return;
+    idx = Math.max(0, Math.min(list.length - 1, i));
+    const t = list[idx];
+    $("frame").src = src(day, t);
+    $("stamp").textContent = fmtTime(t);
+    $("count").textContent = `${idx + 1} / ${list.length}`;
+    $("slider").value = idx;
+    [idx - 1, idx + 1, idx + 2].forEach(j => { if (list[j]) new Image().src = src(day, list[j]); });
+  }
+
+  function stop() { clearInterval(timer); timer = null; $("play").textContent = "▶ Play"; }
+  function play() {
+    if (timer) return stop();
+    const list = days[day] || [];
+    if (idx >= list.length - 1) show(0);
+    $("play").textContent = "❚❚ Pause";
+    timer = setInterval(() => { if (idx >= list.length - 1) stop(); else show(idx + 1); }, 300);
+  }
+
+  $("slider").addEventListener("input", e => { stop(); show(+e.target.value); });
+  $("prev").onclick = () => { stop(); show(idx - 1); };
+  $("next").onclick = () => { stop(); show(idx + 1); };
+  $("play").onclick = play;
+  document.addEventListener("keydown", e => {
+    if (e.key === "ArrowLeft") { stop(); show(idx - 1); }
+    if (e.key === "ArrowRight") { stop(); show(idx + 1); }
+  });
+  // ---------- zoom & pan ----------
+  const stage = $("stage"), img = $("frame");
+  const z = { s: 1, x: 0, y: 0 };
+  const MAXZ = 6;
+  function applyZ() {
+    z.s = Math.max(1, Math.min(MAXZ, z.s));
+    const mx = (z.s - 1) * stage.clientWidth / 2, my = (z.s - 1) * stage.clientHeight / 2;
+    z.x = Math.max(-mx, Math.min(mx, z.x)); z.y = Math.max(-my, Math.min(my, z.y));
+    img.style.transform = `translate(${z.x}px,${z.y}px) scale(${z.s})`;
+    $("zlvl").textContent = (Math.round(z.s * 10) / 10) + "×";
+    stage.classList.toggle("zoomed", z.s > 1);
+  }
+  // zoom to scale ns keeping point (cx,cy) – measured from stage centre – fixed on screen
+  function zoomAt(ns, cx = 0, cy = 0) {
+    ns = Math.max(1, Math.min(MAXZ, ns));
+    const k = ns / z.s;
+    z.x = cx - (cx - z.x) * k; z.y = cy - (cy - z.y) * k; z.s = ns; applyZ();
+  }
+  const rel = (px, py) => { const r = stage.getBoundingClientRect(); return [px - r.left - r.width / 2, py - r.top - r.height / 2]; };
+  $("zin").onclick = e => { e.stopPropagation(); zoomAt(z.s * 1.5); };
+  $("zout").onclick = e => { e.stopPropagation(); zoomAt(z.s / 1.5); };
+  $("zreset").onclick = e => { e.stopPropagation(); z.s = 1; z.x = z.y = 0; applyZ(); };
+  window.addEventListener("resize", applyZ);
+
+  // touch: 1 finger = swipe frames (or pan when zoomed), 2 fingers = pinch, double-tap = zoom
+  let g = null, lastTap = 0;
+  const dist = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  function startTouch(e) {
+    if (e.touches.length >= 2) {
+      const [a, b] = e.touches;
+      g = { mode: "pinch", d: dist(a, b), s: z.s, x: z.x, y: z.y, c: rel((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2) };
+    } else if (e.touches.length === 1) {
+      const p = e.touches[0];
+      g = { mode: z.s > 1 ? "pan" : "swipe", px: p.clientX, py: p.clientY, x: z.x, y: z.y, t: Date.now(), moved: false };
+    } else g = null;
+  }
+  stage.addEventListener("touchstart", e => {
+    if (e.target.closest(".zoom")) return;
+    e.preventDefault(); startTouch(e);
+  }, { passive: false });
+  stage.addEventListener("touchmove", e => {
+    if (!g) return; e.preventDefault();
+    if (g.mode === "pinch" && e.touches.length >= 2) {
+      const [a, b] = e.touches;
+      const ns = Math.max(1, Math.min(MAXZ, g.s * dist(a, b) / g.d));
+      const c = rel((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2), k = ns / g.s;
+      z.s = ns;
+      z.x = g.c[0] - (g.c[0] - g.x) * k + (c[0] - g.c[0]);
+      z.y = g.c[1] - (g.c[1] - g.y) * k + (c[1] - g.c[1]);
+      applyZ();
+    } else if (e.touches.length === 1) {
+      const p = e.touches[0], dx = p.clientX - g.px, dy = p.clientY - g.py;
+      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) g.moved = true;
+      if (g.mode === "pan") { z.x = g.x + dx; z.y = g.y + dy; applyZ(); }
+    }
+  }, { passive: false });
+  stage.addEventListener("touchend", e => {
+    if (!g) return;
+    if (g.mode === "swipe" || g.mode === "pan") {
+      const p = e.changedTouches[0], dx = p.clientX - g.px, dy = p.clientY - g.py;
+      if (g.mode === "swipe" && Math.abs(dx) > 35 && Math.abs(dx) > Math.abs(dy)) { stop(); show(idx + (dx < 0 ? 1 : -1)); }
+      else if (!g.moved && Date.now() - g.t < 300) {
+        const now = Date.now();
+        if (now - lastTap < 320) {           // double-tap
+          lastTap = 0;
+          if (z.s > 1) { z.s = 1; z.x = z.y = 0; applyZ(); } else { const [cx, cy] = rel(p.clientX, p.clientY); zoomAt(2.5, cx, cy); }
+        } else lastTap = now;
+      }
+    }
+    if (e.touches.length) startTouch(e); else g = null;  // e.g. lift one finger after a pinch → keep panning
+  });
+
+  // desktop: wheel to zoom, drag to pan, double-click to zoom
+  stage.addEventListener("wheel", e => {
+    e.preventDefault();
+    const [cx, cy] = rel(e.clientX, e.clientY);
+    zoomAt(z.s * (e.deltaY < 0 ? 1.15 : 1 / 1.15), cx, cy);
+  }, { passive: false });
+  let md = null;
+  stage.addEventListener("mousedown", e => { if (z.s > 1 && !e.target.closest(".zoom")) md = { px: e.clientX, py: e.clientY, x: z.x, y: z.y }; });
+  window.addEventListener("mousemove", e => { if (md) { z.x = md.x + e.clientX - md.px; z.y = md.y + e.clientY - md.py; applyZ(); } });
+  window.addEventListener("mouseup", () => { md = null; });
+  stage.addEventListener("dblclick", e => {
+    if (e.target.closest(".zoom")) return;
+    if (z.s > 1) { z.s = 1; z.x = z.y = 0; applyZ(); } else { const [cx, cy] = rel(e.clientX, e.clientY); zoomAt(2.5, cx, cy); }
+  });
+  // ---------------------------------
+
+  async function load(keepPlace) {
+    try {
+      if (DEMO) days = demoDays();
+      else {
+        const r = await fetch(`${base}frames.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!r.ok) throw new Error("No photos saved yet");
+        days = (await r.json()).days || {};
+      }
+      dayKeys = Object.keys(days).sort().reverse();
+      if (!dayKeys.length) throw new Error("No photos saved yet");
+      $("msg").hidden = true;
+      if (keepPlace && day && days[day]) {
+        const atEnd = idx >= (+$("slider").max);
+        $("slider").max = days[day].length - 1;
+        $("last").textContent = fmtTime(days[day][days[day].length - 1]);
+        renderQuick();
+        if (atEnd && !timer) show(days[day].length - 1);
+      } else selectDay(dayKeys[0], "latest");
+    } catch (e) {
+      $("msg").hidden = false;
+      $("msg").textContent = `${e.message}. The first photo appears within ~5 minutes of setup (between 4am and 8pm).`;
+    }
+  }
+
+  load(false);
+  if (!DEMO) setInterval(() => load(true), 120000); // pick up new photos every 2 min
+})();
+</script>
+</body>
+</html>
