@@ -1,11 +1,10 @@
-"""Grab the latest Bar Beach webcam photo and add it to the timeline.
+"""Grab the latest full-quality Bar Beach webcam photo and add it to the timeline.
 
 Runs every 5 minutes on GitHub Actions. Saves frames into site/frames/<date>/<HHMM>.jpg,
 keeps the last KEEP_DAYS days, and rebuilds site/frames.json for the viewer.
 """
 import datetime
 import hashlib
-import io
 import json
 import os
 import shutil
@@ -13,14 +12,12 @@ import sys
 import urllib.request
 import zoneinfo
 
-from PIL import Image
 
 CAM_URL = "https://webcams.splashinternet.com.au/barbeach/current.jpg"
 SITE = "site"
 KEEP_DAYS = 5          # keep today + the 4 days before (oldest day is deleted when a new day's first photo arrives)
 START_HOUR = 4         # only save between these local hours (4am ...
 END_HOUR = 20          # ... to 8pm)
-MAX_WIDTH = 1280       # shrink photos so the timeline loads fast on a phone
 TZ = zoneinfo.ZoneInfo("Australia/Sydney")
 
 
@@ -53,10 +50,9 @@ def main() -> None:
     day = now.strftime("%Y-%m-%d")
     folder = os.path.join(SITE, "frames", day)
     os.makedirs(folder, exist_ok=True)
-    img = Image.open(io.BytesIO(raw)).convert("RGB")
-    if img.width > MAX_WIDTH:
-        img = img.resize((MAX_WIDTH, round(img.height * MAX_WIDTH / img.width)))
-    img.save(os.path.join(folder, now.strftime("%H%M") + ".jpg"), quality=72, optimize=True)
+    # Save the camera's original photo byte-for-byte: full resolution, no recompression.
+    with open(os.path.join(folder, now.strftime("%H%M") + ".jpg"), "wb") as f:
+        f.write(raw)
     with open(last_file, "w") as f:
         f.write(digest)
 
