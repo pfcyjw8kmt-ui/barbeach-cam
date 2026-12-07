@@ -239,6 +239,13 @@
   $("zout").onclick = e => { e.stopPropagation(); zoomAt(z.s / 1.5); };
   $("zreset").onclick = e => { e.stopPropagation(); z.s = 1; z.x = z.y = 0; applyZ(); };
   window.addEventListener("resize", applyZ);
+  // fit the frame to the photo's real shape (the Bar Beach cam is a wide panorama)
+  img.addEventListener("load", () => {
+    if (img.naturalWidth && img.naturalHeight) {
+      const ar = `${img.naturalWidth} / ${img.naturalHeight}`;
+      if (stage.style.aspectRatio !== ar) { stage.style.aspectRatio = ar; applyZ(); }
+    }
+  });
 
   // touch: 1 finger = swipe frames (or pan when zoomed), 2 fingers = pinch, double-tap = zoom
   let g = null, lastTap = 0;
